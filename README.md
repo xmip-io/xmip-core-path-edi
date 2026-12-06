@@ -3,7 +3,9 @@
 The `edi` path technology, a technology of
 [xmip-core-path](https://github.com/xmip-io/xmip-core-path). It carries
 `EdiLanguage`, the `PathLanguage` for the language `edi`: a segment, element
-and component of an EDIFACT or X12 interchange, read for promote, route and
+and component of an interchange in UN/EDIFACT (United Nations rules for
+Electronic Data Interchange for Administration, Commerce and Transport) or
+ASC X12 (Accredited Standards Committee X12), read for promote, route and
 process and written for demote. A path is
 `TAG[+QUALIFIER][#N]/ELEMENT[/COMPONENT]`, every number from 1 — `BGM/2`,
 `NAD+BY/2/1`, `REF#2/2`.
