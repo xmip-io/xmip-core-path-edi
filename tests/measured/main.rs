@@ -14,63 +14,72 @@
 //!   tree, measured in the same rounds, so a read that builds the tree is
 //!   caught however loaded the machine.
 
-use std::fmt::Write as _;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use contract::fixture::stream;
-use edifact::syntax::Interchange;
-use path::{Content, Namespaces, PathLanguage};
-use xcore::ScalarValue;
-use xcore::latency::{Spread, spread};
-use xmip_core_path_edi::EdiLanguage;
+use help::{order, read};
 
-/// A hundred fives of Messages for each path.
-const ROUNDS: usize = 100 * xcore::fastest::FIVE;
+/// What the test shares, under the tests' rules: a helper's panic is the
+/// failure of the test that called it.
+#[cfg(test)]
+mod help {
+    use std::fmt::Write as _;
+    use std::time::Instant;
 
-/// The order the root's `carried` program drops, with `lines` order lines.
-fn order(lines: usize) -> String {
-    let mut text = String::from(
-        "UNB+UNOC:3+PARTY-A:ZZZ+SYSTEM-TEST:ZZZ+261111:0905+A1'\n\
+    use contract::fixture::stream;
+    use edifact::syntax::Interchange;
+    use path::{Content, Namespaces, PathLanguage};
+    use xcore::ScalarValue;
+    use xcore::latency::{Spread, spread};
+    use xmip_core_path_edi::EdiLanguage;
+
+    /// A hundred fives of Messages for each path.
+    const ROUNDS: usize = 100 * xcore::fastest::FIVE;
+
+    /// The order the root's `carried` program drops, with `lines` order lines.
+    pub(super) fn order(lines: usize) -> String {
+        let mut text = String::from(
+            "UNB+UNOC:3+PARTY-A:ZZZ+SYSTEM-TEST:ZZZ+261111:0905+A1'\n\
          UNH+1+ORDERS:D:24A:UN'\nBGM+220+PO-1+9'\n",
-    );
-    for line in 1..=lines {
-        write!(text, "LIN+{line}++4006381333931:SRS'\nQTY+21:{line}:PCE'\n")
+        );
+        for line in 1..=lines {
+            write!(text, "LIN+{line}++4006381333931:SRS'\nQTY+21:{line}:PCE'\n")
+                .expect("a String should take every write");
+        }
+        write!(text, "UNS+S'\nUNT+{}+1'\nUNZ+1+A1'\n", 2 * lines + 4)
             .expect("a String should take every write");
+        text
     }
-    write!(text, "UNS+S'\nUNT+{}+1'\nUNZ+1+A1'\n", 2 * lines + 4)
-        .expect("a String should take every write");
-    text
-}
 
-/// `path` read from `text` as a node reads it, a Message at a time:
-/// compiled once, each round a Stream and a `Content` of its own, so the
-/// text is decoded and walked every round; and beside each read, the same
-/// text decoded and read whole into the syntax's tree.
-fn read(what: &str, path: &str, text: &str, expected: &str) -> (Spread, Spread) {
-    let compiled = EdiLanguage
-        .compile(path, &Namespaces::new())
-        .expect("the path should compile");
-    let (mut walked, mut whole) = (Vec::with_capacity(ROUNDS), Vec::with_capacity(ROUNDS));
-    for _ in 0..ROUNDS {
-        let message = stream(text);
-        let started = Instant::now();
-        let found = compiled
-            .read(&Content::of(&message))
-            .expect("the path should read");
-        walked.push(started.elapsed());
-        assert_eq!(found, Some(ScalarValue::Text(expected.into())), "{what}");
-        let message = stream(text);
-        let started = Instant::now();
-        let tree = Content::of(&message)
-            .text()
-            .map(|text| Interchange::parse(text).is_ok());
-        whole.push(started.elapsed());
-        assert_eq!(tree.ok(), Some(true), "{what}: read whole");
+    /// `path` read from `text` as a node reads it, a Message at a time:
+    /// compiled once, each round a Stream and a `Content` of its own, so the
+    /// text is decoded and walked every round; and beside each read, the same
+    /// text decoded and read whole into the syntax's tree.
+    pub(super) fn read(what: &str, path: &str, text: &str, expected: &str) -> (Spread, Spread) {
+        let compiled = EdiLanguage
+            .compile(path, &Namespaces::new())
+            .expect("the path should compile");
+        let (mut walked, mut whole) = (Vec::with_capacity(ROUNDS), Vec::with_capacity(ROUNDS));
+        for _ in 0..ROUNDS {
+            let message = stream(text);
+            let started = Instant::now();
+            let found = compiled
+                .read(&Content::of(&message))
+                .expect("the path should read");
+            walked.push(started.elapsed());
+            assert_eq!(found, Some(ScalarValue::Text(expected.into())), "{what}");
+            let message = stream(text);
+            let started = Instant::now();
+            let tree = Content::of(&message)
+                .text()
+                .map(|text| Interchange::parse(text).is_ok());
+            whole.push(started.elapsed());
+            assert_eq!(tree.ok(), Some(true), "{what}: read whole");
+        }
+        (
+            spread(what, walked),
+            spread(&format!("{what}, read whole into the tree"), whole),
+        )
     }
-    (
-        spread(what, walked),
-        spread(&format!("{what}, read whole into the tree"), whole),
-    )
 }
 
 #[test]

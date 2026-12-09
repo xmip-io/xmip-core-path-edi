@@ -1,4 +1,14 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the content a Party sent: a length or offset that does not fit is \
+                  refused, never a panic; a test indexes what it checked, and its panic is \
+                  its failure"
+    )
+)]
 
 //! The edi path technology — a technology of `xmip-core-path`.
 //!
@@ -52,14 +62,15 @@ impl PathLanguage for EdiLanguage {
     }
 }
 
-/// Where a path points: the segment, which of them, and the component.
+/// Where a path points: the segment, which of them from 1, and where the
+/// element and its component are, from 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Address {
     tag: String,
     qualifier: Option<String>,
     occurrence: usize,
-    element: usize,
-    component: usize,
+    element_at: usize,
+    component_at: usize,
 }
 
 impl Address {
@@ -82,8 +93,10 @@ impl Address {
                     .ok_or_else(refuse),
             }
         };
-        let element = number(Some(parts.next().ok_or_else(refuse)?), 0)?;
-        let component = number(parts.next(), 1)?;
+        let element_at = number(Some(parts.next().ok_or_else(refuse)?), 0)?
+            .checked_sub(1)
+            .ok_or_else(refuse)?;
+        let component_at = number(parts.next(), 1)?.checked_sub(1).ok_or_else(refuse)?;
         if parts.next().is_some() {
             return Err(refuse());
         }
@@ -106,8 +119,8 @@ impl Address {
             tag: tag.to_string(),
             qualifier,
             occurrence,
-            element,
-            component,
+            element_at,
+            component_at,
         })
     }
 
@@ -132,9 +145,9 @@ impl Address {
             {
                 continue;
             }
-            left -= 1;
-            if left == 0 {
-                return Ok(Some((at, segment)));
+            match left.checked_sub(1) {
+                Some(0) | None => return Ok(Some((at, segment))),
+                Some(fewer) => left = fewer,
             }
         }
         Ok(None)
@@ -279,8 +292,8 @@ impl CompiledExpression for Address {
         }?;
         Ok(found
             .and_then(|segment| {
-                let element = segment.element(self.element);
-                element.get(self.component - 1).cloned()
+                let element = segment.elements.get(self.element_at)?;
+                element.get(self.component_at).cloned()
             })
             .map(ScalarValue::Text))
     }
@@ -297,18 +310,22 @@ impl CompiledExpression for Address {
                 .into_owned(),
         };
         let interchange = rewriting.form_mut::<Interchange>()?;
+        let missing = || ContractError::new(format!("the interchange holds no {}", self.tag));
         let (at, _) = self
             .picked(interchange.segments().iter().map(Ok))?
-            .ok_or_else(|| ContractError::new(format!("the interchange holds no {}", self.tag)))?;
-        let segment = &mut interchange.segments_mut()[at];
-        if segment.elements.len() < self.element {
-            segment.elements.resize(self.element, vec![String::new()]);
+            .ok_or_else(missing)?;
+        let segment = interchange.segments_mut().get_mut(at).ok_or_else(missing)?;
+        while segment.elements.len() <= self.element_at {
+            segment.elements.push(vec![String::new()]);
         }
-        let element = &mut segment.elements[self.element - 1];
-        if element.len() < self.component {
-            element.resize(self.component, String::new());
+        if let Some(element) = segment.elements.get_mut(self.element_at) {
+            while element.len() <= self.component_at {
+                element.push(String::new());
+            }
+            if let Some(component) = element.get_mut(self.component_at) {
+                *component = written;
+            }
         }
-        element[self.component - 1] = written;
         Ok(())
     }
 }
