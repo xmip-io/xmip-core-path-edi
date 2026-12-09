@@ -34,9 +34,11 @@ fn order(lines: usize) -> String {
          UNH+1+ORDERS:D:24A:UN'\nBGM+220+PO-1+9'\n",
     );
     for line in 1..=lines {
-        write!(text, "LIN+{line}++4006381333931:SRS'\nQTY+21:{line}:PCE'\n").expect("held");
+        write!(text, "LIN+{line}++4006381333931:SRS'\nQTY+21:{line}:PCE'\n")
+            .expect("a String should take every write");
     }
-    write!(text, "UNS+S'\nUNT+{}+1'\nUNZ+1+A1'\n", 2 * lines + 4).expect("held");
+    write!(text, "UNS+S'\nUNT+{}+1'\nUNZ+1+A1'\n", 2 * lines + 4)
+        .expect("a String should take every write");
     text
 }
 
@@ -47,12 +49,14 @@ fn order(lines: usize) -> String {
 fn read(what: &str, path: &str, text: &str, expected: &str) -> (Spread, Spread) {
     let compiled = EdiLanguage
         .compile(path, &Namespaces::new())
-        .expect("compiles");
-    let (mut walked, mut whole) = (Vec::new(), Vec::new());
+        .expect("the path should compile");
+    let (mut walked, mut whole) = (Vec::with_capacity(ROUNDS), Vec::with_capacity(ROUNDS));
     for _ in 0..ROUNDS {
         let message = stream(text);
         let started = Instant::now();
-        let found = compiled.read(&Content::of(&message)).expect("reads");
+        let found = compiled
+            .read(&Content::of(&message))
+            .expect("the path should read");
         walked.push(started.elapsed());
         assert_eq!(found, Some(ScalarValue::Text(expected.into())), "{what}");
         let message = stream(text);
