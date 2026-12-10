@@ -1,4 +1,14 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the content a Party sent: a length or offset that does not fit is \
+                  refused, never a panic; a test indexes what it checked, and its panic is \
+                  its failure"
+    )
+)]
 
 //! The edi path technology — a technology of `xmip-core-path`.
 //!
@@ -24,6 +34,8 @@
 //! writes the interchange again in its own separators, a new Stream
 //! (ADR-0013).
 
+use std::borrow::Borrow;
+
 use contract::segment::Segment;
 use contract::{ContractError, ValidationIssue};
 use edifact::syntax::Interchange as Edifact;
@@ -32,6 +44,7 @@ use x12::syntax::Interchange as X12;
 use xcore::ScalarValue;
 
 /// The language `edi`.
+#[derive(Debug)]
 pub struct EdiLanguage;
 
 impl PathLanguage for EdiLanguage {
@@ -49,14 +62,15 @@ impl PathLanguage for EdiLanguage {
     }
 }
 
-/// Where a path points: the segment, which of them, and the component.
+/// Where a path points: the segment, which of them from 1, and where the
+/// element and its component are, from 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Address {
     tag: String,
     qualifier: Option<String>,
     occurrence: usize,
-    element: usize,
-    component: usize,
+    element_at: usize,
+    component_at: usize,
 }
 
 impl Address {
@@ -79,8 +93,10 @@ impl Address {
                     .ok_or_else(refuse),
             }
         };
-        let element = number(Some(parts.next().ok_or_else(refuse)?), 0)?;
-        let component = number(parts.next(), 1)?;
+        let element_at = number(Some(parts.next().ok_or_else(refuse)?), 0)?
+            .checked_sub(1)
+            .ok_or_else(refuse)?;
+        let component_at = number(parts.next(), 1)?.checked_sub(1).ok_or_else(refuse)?;
         if parts.next().is_some() {
             return Err(refuse());
         }
@@ -103,8 +119,8 @@ impl Address {
             tag: tag.to_string(),
             qualifier,
             occurrence,
-            element,
-            component,
+            element_at,
+            component_at,
         })
     }
 
@@ -114,7 +130,7 @@ impl Address {
     fn picked<L: Lies>(
         &self,
         walked: impl Iterator<Item = Result<L, ValidationIssue>>,
-    ) -> Result<Option<(usize, Segment)>, ContractError> {
+    ) -> Result<Option<(usize, L::Cut)>, ContractError> {
         let mut left = self.occurrence;
         for (at, lying) in walked.enumerate() {
             let lying = lying.map_err(refused)?;
@@ -125,13 +141,13 @@ impl Address {
             if self
                 .qualifier
                 .as_ref()
-                .is_some_and(|qualifier| segment.simple(1) != qualifier)
+                .is_some_and(|qualifier| segment.borrow().simple(1) != qualifier)
             {
                 continue;
             }
-            left -= 1;
-            if left == 0 {
-                return Ok(Some((at, segment)));
+            match left.checked_sub(1) {
+                Some(0) | None => return Ok(Some((at, segment))),
+                Some(fewer) => left = fewer,
             }
         }
         Ok(None)
@@ -143,7 +159,7 @@ impl Address {
     fn found<L: Lies>(
         &self,
         mut walk: impl Iterator<Item = Result<L, ValidationIssue>>,
-    ) -> Result<Option<Segment>, ContractError> {
+    ) -> Result<Option<L::Cut>, ContractError> {
         let picked = self.picked(&mut walk)?;
         for lying in walk {
             lying.map_err(refused)?;
@@ -155,11 +171,16 @@ impl Address {
 /// A segment as a walk meets it: its tag at once, cut into its elements
 /// only when asked.
 trait Lies {
+    /// The segment cut: made by a walk, borrowed from a tree.
+    type Cut: Borrow<Segment>;
+
     fn named(&self) -> &str;
-    fn cut(&self) -> Segment;
+    fn cut(&self) -> Self::Cut;
 }
 
 impl Lies for edifact::segments::Lying<'_> {
+    type Cut = Segment;
+
     fn named(&self) -> &str {
         self.tag()
     }
@@ -170,6 +191,8 @@ impl Lies for edifact::segments::Lying<'_> {
 }
 
 impl Lies for x12::segments::Lying<'_> {
+    type Cut = Segment;
+
     fn named(&self) -> &str {
         self.tag()
     }
@@ -179,14 +202,17 @@ impl Lies for x12::segments::Lying<'_> {
     }
 }
 
-/// A segment of the tree a write edits.
-impl Lies for &Segment {
+/// A segment of the tree a write edits, already cut: borrowed, never
+/// copied.
+impl<'t> Lies for &'t Segment {
+    type Cut = &'t Segment;
+
     fn named(&self) -> &str {
         &self.tag
     }
 
-    fn cut(&self) -> Segment {
-        (*self).clone()
+    fn cut(&self) -> &'t Segment {
+        self
     }
 }
 
@@ -234,8 +260,8 @@ impl Interchange {
 
     fn written(&self) -> Result<String, ContractError> {
         match self {
-            Self::Edifact(read) => read.written().map_err(ContractError::new),
-            Self::X12(read) => read.written().map_err(ContractError::new),
+            Self::Edifact(read) => read.written(),
+            Self::X12(read) => read.written(),
         }
     }
 }
@@ -266,8 +292,8 @@ impl CompiledExpression for Address {
         }?;
         Ok(found
             .and_then(|segment| {
-                let element = segment.element(self.element);
-                element.get(self.component - 1).cloned()
+                let element = segment.elements.get(self.element_at)?;
+                element.get(self.component_at).cloned()
             })
             .map(ScalarValue::Text))
     }
@@ -284,18 +310,22 @@ impl CompiledExpression for Address {
                 .into_owned(),
         };
         let interchange = rewriting.form_mut::<Interchange>()?;
+        let missing = || ContractError::new(format!("the interchange holds no {}", self.tag));
         let (at, _) = self
             .picked(interchange.segments().iter().map(Ok))?
-            .ok_or_else(|| ContractError::new(format!("the interchange holds no {}", self.tag)))?;
-        let segment = &mut interchange.segments_mut()[at];
-        if segment.elements.len() < self.element {
-            segment.elements.resize(self.element, vec![String::new()]);
+            .ok_or_else(missing)?;
+        let segment = interchange.segments_mut().get_mut(at).ok_or_else(missing)?;
+        while segment.elements.len() <= self.element_at {
+            segment.elements.push(vec![String::new()]);
         }
-        let element = &mut segment.elements[self.element - 1];
-        if element.len() < self.component {
-            element.resize(self.component, String::new());
+        if let Some(element) = segment.elements.get_mut(self.element_at) {
+            while element.len() <= self.component_at {
+                element.push(String::new());
+            }
+            if let Some(component) = element.get_mut(self.component_at) {
+                *component = written;
+            }
         }
-        element[self.component - 1] = written;
         Ok(())
     }
 }
@@ -314,9 +344,9 @@ NAD+SU+SUPPLIER'UNT+6+1'UNZ+1+REF001'";
         let stream = stream(text);
         EdiLanguage
             .compile(path, &Namespaces::new())
-            .expect("compiles")
+            .expect("the path should compile")
             .read(&Content::of(&stream))
-            .expect("reads")
+            .expect("the path should read")
     }
 
     fn text(value: &str) -> ScalarValue {
@@ -351,17 +381,17 @@ ST*850*0001~BEG*00*SA*PO4711**20260907~SE*3*0001~GE*1*1~IEA*1*000000001~";
         EdiLanguage
             .compile("BEG/3", &Namespaces::new())
             .and_then(|compiled| compiled.write(&mut rewriting, ScalarValue::Text("PO4712".into())))
-            .expect("writes");
-        let written = rewriting.finish().expect("finishes");
+            .expect("the path should write");
+        let written = rewriting.finish().expect("the rewriting should finish");
         assert_eq!(
-            String::from_utf8_lossy(written.load().expect("held")),
+            String::from_utf8_lossy(written.load().expect("the new Stream should be held")),
             PURCHASE.replace("PO4711", "PO4712")
         );
         let mut rewriting = Rewriting::of(&stream(PURCHASE), StreamId::new(3));
         EdiLanguage
             .compile("BEG/3", &Namespaces::new())
             .and_then(|compiled| compiled.write(&mut rewriting, ScalarValue::Text("a*b".into())))
-            .expect("held until written");
+            .expect("a separator should be held until written");
         assert!(
             rewriting.finish().is_err(),
             "a separator in a value is refused"
@@ -376,11 +406,11 @@ ST*850*0001~BEG*00*SA*PO4711**20260907~SE*3*0001~GE*1*1~IEA*1*000000001~";
                 .compile(path, &Namespaces::new())
                 .and_then(|compiled| compiled.write(rewriting, ScalarValue::Text(value.into())))
         };
-        write("BGM/2", "PO+1", &mut rewriting).expect("writes");
-        write("NAD+BY/4/2", "late", &mut rewriting).expect("pads");
+        write("BGM/2", "PO+1", &mut rewriting).expect("the path should write");
+        write("NAD+BY/4/2", "late", &mut rewriting).expect("a write past the end should be padded");
         assert!(write("QTY/1", "1", &mut rewriting).is_err());
-        let written = rewriting.finish().expect("finishes");
-        let text = String::from_utf8_lossy(written.load().expect("held"));
+        let written = rewriting.finish().expect("the rewriting should finish");
+        let text = String::from_utf8_lossy(written.load().expect("the new Stream should be held"));
         assert!(text.contains("BGM+220+PO?+1'"), "{text}");
         assert!(text.contains("NAD+BY+BUYER++:late'"), "{text}");
         assert!(text.starts_with("UNA:+.? 'UNB"), "{text}");
@@ -391,9 +421,9 @@ ST*850*0001~BEG*00*SA*PO4711**20260907~SE*3*0001~GE*1*1~IEA*1*000000001~";
         let stream = stream(text);
         EdiLanguage
             .compile(path, &Namespaces::new())
-            .expect("compiles")
+            .expect("the path should compile")
             .read(&Content::of(&stream))
-            .expect_err("refused")
+            .expect_err("the path should be refused")
             .message
     }
 
@@ -467,7 +497,7 @@ ST*850*0001~BEG*00*SA*PO4711**20260907~SE*3*0001~GE*1*1~IEA*1*000000001~";
     /// qualifier where it has one, every element and component and one
     /// past each.
     fn walked_as_the_tree_reads(interchange: &str) {
-        let tree = Interchange::read(interchange).expect("reads");
+        let tree = Interchange::read(interchange).expect("the interchange should read");
         let segments = tree.segments();
         for (at, segment) in segments.iter().enumerate() {
             let tag = &segment.tag;
