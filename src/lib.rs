@@ -295,7 +295,7 @@ impl CompiledExpression for Address {
                 let element = segment.elements.get(self.element_at)?;
                 element.get(self.component_at).cloned()
             })
-            .map(ScalarValue::Text))
+            .map(|found| ScalarValue::Text(found.into())))
     }
 
     /// Replace one component. A segment the interchange does not hold is
@@ -350,7 +350,7 @@ NAD+SU+SUPPLIER'UNT+6+1'UNZ+1+REF001'";
     }
 
     fn text(value: &str) -> ScalarValue {
-        ScalarValue::Text(value.into())
+        ScalarValue::Text(xcore::Word::given(value))
     }
 
     #[test]
@@ -404,7 +404,9 @@ ST*850*0001~BEG*00*SA*PO4711**20260907~SE*3*0001~GE*1*1~IEA*1*000000001~";
         let write = |path: &str, value: &str, rewriting: &mut Rewriting| {
             EdiLanguage
                 .compile(path, &Namespaces::new())
-                .and_then(|compiled| compiled.write(rewriting, ScalarValue::Text(value.into())))
+                .and_then(|compiled| {
+                    compiled.write(rewriting, ScalarValue::Text(xcore::Word::given(value)))
+                })
         };
         write("BGM/2", "PO+1", &mut rewriting).expect("the path should write");
         write("NAD+BY/4/2", "late", &mut rewriting).expect("a write past the end should be padded");
