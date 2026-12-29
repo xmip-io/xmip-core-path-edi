@@ -267,7 +267,7 @@ impl Interchange {
 }
 
 impl Editable for Interchange {
-    const MEDIA_TYPE: &'static str = "application/edifact";
+    const MEDIA_TYPE: &'static str = codec::mime::EDIFACT;
 
     fn open(bytes: &[u8]) -> Result<Self, ContractError> {
         let text = std::str::from_utf8(bytes)

@@ -11,6 +11,8 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+# The media types' and header fields' names, each written once.
+codec = { workspace = true }
 # A Technology depends on its parent Capability (repository-model.md). The
 # interchange is walked by the Foundation's one segment walk through the
 # contract technologies' syntax, never a second reader of it.
