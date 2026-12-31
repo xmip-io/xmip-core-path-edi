@@ -334,7 +334,7 @@ impl CompiledExpression for Address {
 mod tests {
     use super::*;
     use contract::fixture::stream;
-    use xcore::StreamId;
+    use xcore::XmipStreamId;
 
     const ORDERS: &str = "UNA:+.? 'UNB+UNOC:3+SENDER+RECEIVER+260907:1345+REF001'\
 UNH+1+ORDERS:D:96A:UN'BGM+220+PO4711'DTM+137:20260907:102'NAD+BY+BUYER'\
@@ -377,7 +377,7 @@ ST*850*0001~BEG*00*SA*PO4711**20260907~SE*3*0001~GE*1*1~IEA*1*000000001~";
     fn an_x12_interchange_is_told_by_its_isa_and_written_back_whole() {
         assert_eq!(read("ST/1", PURCHASE), Some(text("850")));
         assert_eq!(read("BEG/3", PURCHASE), Some(text("PO4711")));
-        let mut rewriting = Rewriting::of(&stream(PURCHASE), StreamId::new(2));
+        let mut rewriting = Rewriting::of(&stream(PURCHASE), XmipStreamId::new(2));
         EdiLanguage
             .compile("BEG/3", &Namespaces::new())
             .and_then(|compiled| compiled.write(&mut rewriting, ScalarValue::Text("PO4712".into())))
@@ -387,7 +387,7 @@ ST*850*0001~BEG*00*SA*PO4711**20260907~SE*3*0001~GE*1*1~IEA*1*000000001~";
             String::from_utf8_lossy(written.load().expect("the new Stream should be held")),
             PURCHASE.replace("PO4711", "PO4712")
         );
-        let mut rewriting = Rewriting::of(&stream(PURCHASE), StreamId::new(3));
+        let mut rewriting = Rewriting::of(&stream(PURCHASE), XmipStreamId::new(3));
         EdiLanguage
             .compile("BEG/3", &Namespaces::new())
             .and_then(|compiled| compiled.write(&mut rewriting, ScalarValue::Text("a*b".into())))
@@ -400,7 +400,7 @@ ST*850*0001~BEG*00*SA*PO4711**20260907~SE*3*0001~GE*1*1~IEA*1*000000001~";
 
     #[test]
     fn a_component_is_rewritten_into_a_new_stream_released_as_it_must_be() {
-        let mut rewriting = Rewriting::of(&stream(ORDERS), StreamId::new(2));
+        let mut rewriting = Rewriting::of(&stream(ORDERS), XmipStreamId::new(2));
         let write = |path: &str, value: &str, rewriting: &mut Rewriting| {
             EdiLanguage
                 .compile(path, &Namespaces::new())
